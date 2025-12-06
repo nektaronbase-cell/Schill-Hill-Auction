@@ -18,6 +18,20 @@ let arenaState = {
 
 const clients = new Set<WebSocket>();
 
+interface StreamSignaling {
+  broadcaster: WebSocket | null;
+  broadcasterId: string | null;
+  timeSlotId: string | null;
+  viewers: Set<WebSocket>;
+}
+
+const streamState: StreamSignaling = {
+  broadcaster: null,
+  broadcasterId: null,
+  timeSlotId: null,
+  viewers: new Set(),
+};
+
 function broadcast(message: object) {
   const data = JSON.stringify(message);
   clients.forEach((client) => {
@@ -25,6 +39,35 @@ function broadcast(message: object) {
       client.send(data);
     }
   });
+}
+
+function sendToViewer(viewer: WebSocket, message: object) {
+  if (viewer.readyState === WebSocket.OPEN) {
+    viewer.send(JSON.stringify(message));
+  }
+}
+
+function sendToBroadcaster(message: object) {
+  if (streamState.broadcaster && streamState.broadcaster.readyState === WebSocket.OPEN) {
+    streamState.broadcaster.send(JSON.stringify(message));
+  }
+}
+
+function broadcastToViewers(message: object) {
+  const data = JSON.stringify(message);
+  streamState.viewers.forEach((viewer) => {
+    if (viewer.readyState === WebSocket.OPEN) {
+      viewer.send(data);
+    }
+  });
+}
+
+function clearStreamState() {
+  streamState.broadcaster = null;
+  streamState.broadcasterId = null;
+  streamState.timeSlotId = null;
+  streamState.viewers.clear();
+  broadcast({ type: "stream:stopped" });
 }
 
 async function initializeArena() {
@@ -50,6 +93,11 @@ async function initializeArena() {
       const currentSlot = await storage.getCurrentTimeSlot();
       if (currentSlot) {
         await storage.updateTimeSlot(currentSlot.id, { status: "completed" });
+        
+        if (streamState.timeSlotId === currentSlot.id) {
+          await storage.endStreamSession(currentSlot.id);
+          clearStreamState();
+        }
         
         const queue = await storage.getQueuedTimeSlots();
         if (queue.length > 0) {
@@ -100,15 +148,140 @@ export async function registerRoutes(
   wss.on("connection", (ws) => {
     clients.add(ws);
 
+    ws.on("message", async (data) => {
+      try {
+        const message = JSON.parse(data.toString());
+        await handleStreamMessage(ws, message);
+      } catch (error) {
+        console.error("Error handling WebSocket message:", error);
+      }
+    });
+
     ws.on("close", () => {
       clients.delete(ws);
+      streamState.viewers.delete(ws);
+      if (streamState.broadcaster === ws) {
+        clearStreamState();
+      }
     });
 
     ws.on("error", (error) => {
       console.error("WebSocket error:", error);
       clients.delete(ws);
+      streamState.viewers.delete(ws);
+      if (streamState.broadcaster === ws) {
+        clearStreamState();
+      }
     });
   });
+
+  async function handleStreamMessage(ws: WebSocket, message: any) {
+    const { type, userId, timeSlotId, sdp, candidate, viewerId } = message;
+
+    switch (type) {
+      case "stream:start": {
+        const currentSlot = await storage.getCurrentTimeSlot();
+        if (!currentSlot || currentSlot.userId !== userId) {
+          sendToViewer(ws, { type: "stream:error", error: "Only the current king can broadcast" });
+          return;
+        }
+        
+        streamState.broadcaster = ws;
+        streamState.broadcasterId = userId;
+        streamState.timeSlotId = currentSlot.id;
+        
+        await storage.createStreamSession({
+          timeSlotId: currentSlot.id,
+          userId,
+          status: "active",
+          streamType: "webcam",
+          startedAt: new Date(),
+        });
+        
+        broadcast({ type: "stream:started", userId, timeSlotId: currentSlot.id });
+        break;
+      }
+      
+      case "stream:stop": {
+        if (streamState.broadcasterId === userId) {
+          if (streamState.timeSlotId) {
+            await storage.endStreamSession(streamState.timeSlotId);
+          }
+          clearStreamState();
+        }
+        break;
+      }
+      
+      case "stream:subscribe": {
+        if (!streamState.broadcaster) {
+          sendToViewer(ws, { type: "stream:error", error: "No active stream" });
+          return;
+        }
+        streamState.viewers.add(ws);
+        sendToBroadcaster({ type: "stream:viewer_joined", viewerId: getViewerId(ws) });
+        break;
+      }
+      
+      case "stream:offer": {
+        if (streamState.broadcaster !== ws) {
+          return;
+        }
+        const targetViewer = getViewerByIdFromSet(viewerId);
+        if (targetViewer) {
+          sendToViewer(targetViewer, { type: "stream:offer", sdp });
+        }
+        break;
+      }
+      
+      case "stream:answer": {
+        if (streamState.viewers.has(ws)) {
+          sendToBroadcaster({ type: "stream:answer", sdp, viewerId: getViewerId(ws) });
+        }
+        break;
+      }
+      
+      case "stream:ice": {
+        if (streamState.broadcaster === ws) {
+          const targetViewer = getViewerByIdFromSet(viewerId);
+          if (targetViewer) {
+            sendToViewer(targetViewer, { type: "stream:ice", candidate });
+          }
+        } else if (streamState.viewers.has(ws)) {
+          sendToBroadcaster({ type: "stream:ice", candidate, viewerId: getViewerId(ws) });
+        }
+        break;
+      }
+      
+      case "stream:status": {
+        sendToViewer(ws, { 
+          type: "stream:status", 
+          isLive: !!streamState.broadcaster,
+          broadcasterId: streamState.broadcasterId,
+          timeSlotId: streamState.timeSlotId,
+        });
+        break;
+      }
+    }
+  }
+
+  const viewerIds = new WeakMap<WebSocket, string>();
+  let viewerIdCounter = 0;
+
+  function getViewerId(ws: WebSocket): string {
+    if (!viewerIds.has(ws)) {
+      viewerIds.set(ws, `viewer_${++viewerIdCounter}`);
+    }
+    return viewerIds.get(ws)!;
+  }
+
+  function getViewerByIdFromSet(id: string): WebSocket | undefined {
+    for (const viewer of streamState.viewers) {
+      if (getViewerId(viewer) === id) {
+        return viewer;
+      }
+    }
+    return undefined;
+  }
 
   await initializeArena();
 
@@ -255,10 +428,11 @@ export async function registerRoutes(
   app.post("/api/users", async (req, res) => {
     try {
       const validatedData = insertUserSchema.parse(req.body);
-      const existingUser = await storage.getUserByUsername(validatedData.username);
-      
-      if (existingUser) {
-        return res.status(400).json({ error: "Username already exists" });
+      if (validatedData.username) {
+        const existingUser = await storage.getUserByUsername(validatedData.username);
+        if (existingUser) {
+          return res.status(400).json({ error: "Username already exists" });
+        }
       }
 
       const user = await storage.createUser(validatedData);

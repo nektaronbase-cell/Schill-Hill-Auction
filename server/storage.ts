@@ -3,6 +3,7 @@ import {
   bids,
   timeSlots,
   kingContent,
+  streamSessions,
   type User,
   type InsertUser,
   type UpsertUser,
@@ -12,6 +13,8 @@ import {
   type InsertTimeSlot,
   type KingContent,
   type InsertKingContent,
+  type StreamSession,
+  type InsertStreamSession,
   type TimeSlotWithUser,
   type BidWithUser,
 } from "@shared/schema";
@@ -38,6 +41,11 @@ export interface IStorage {
   createKingContent(content: InsertKingContent): Promise<KingContent>;
   getContentByTimeSlot(timeSlotId: string): Promise<KingContent | null>;
   updateKingContent(id: string, updates: Partial<KingContent>): Promise<KingContent | undefined>;
+
+  createStreamSession(session: InsertStreamSession): Promise<StreamSession>;
+  getActiveStreamSession(timeSlotId: string): Promise<StreamSession | null>;
+  updateStreamSession(id: string, updates: Partial<StreamSession>): Promise<StreamSession | undefined>;
+  endStreamSession(timeSlotId: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -245,6 +253,45 @@ export class DatabaseStorage implements IStorage {
       .where(eq(kingContent.id, id))
       .returning();
     return content || undefined;
+  }
+
+  async createStreamSession(insertSession: InsertStreamSession): Promise<StreamSession> {
+    const [session] = await db.insert(streamSessions).values(insertSession).returning();
+    return session;
+  }
+
+  async getActiveStreamSession(timeSlotId: string): Promise<StreamSession | null> {
+    const [session] = await db
+      .select()
+      .from(streamSessions)
+      .where(
+        and(
+          eq(streamSessions.timeSlotId, timeSlotId),
+          eq(streamSessions.status, "active")
+        )
+      );
+    return session || null;
+  }
+
+  async updateStreamSession(id: string, updates: Partial<StreamSession>): Promise<StreamSession | undefined> {
+    const [session] = await db
+      .update(streamSessions)
+      .set(updates)
+      .where(eq(streamSessions.id, id))
+      .returning();
+    return session || undefined;
+  }
+
+  async endStreamSession(timeSlotId: string): Promise<void> {
+    await db
+      .update(streamSessions)
+      .set({ status: "ended", endedAt: new Date() })
+      .where(
+        and(
+          eq(streamSessions.timeSlotId, timeSlotId),
+          eq(streamSessions.status, "active")
+        )
+      );
   }
 }
 

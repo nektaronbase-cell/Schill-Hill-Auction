@@ -90,10 +90,32 @@ export const kingContentRelations = relations(kingContent, ({ one }) => ({
   }),
 }));
 
+export const streamSessions = pgTable("stream_sessions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  timeSlotId: varchar("time_slot_id").notNull().references(() => timeSlots.id),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  status: text("status").notNull().default("inactive"),
+  streamType: text("stream_type").notNull().default("webcam"),
+  startedAt: timestamp("started_at"),
+  endedAt: timestamp("ended_at"),
+});
+
+export const streamSessionsRelations = relations(streamSessions, ({ one }) => ({
+  timeSlot: one(timeSlots, {
+    fields: [streamSessions.timeSlotId],
+    references: [timeSlots.id],
+  }),
+  user: one(users, {
+    fields: [streamSessions.userId],
+    references: [users.id],
+  }),
+}));
+
 export const insertUserSchema = createInsertSchema(users).omit({ id: true, createdAt: true, updatedAt: true });
 export const insertBidSchema = createInsertSchema(bids).omit({ id: true, createdAt: true });
 export const insertTimeSlotSchema = createInsertSchema(timeSlots).omit({ id: true });
 export const insertKingContentSchema = createInsertSchema(kingContent).omit({ id: true });
+export const insertStreamSessionSchema = createInsertSchema(streamSessions).omit({ id: true });
 
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;
@@ -113,6 +135,9 @@ export type TimeSlot = typeof timeSlots.$inferSelect;
 
 export type InsertKingContent = z.infer<typeof insertKingContentSchema>;
 export type KingContent = typeof kingContent.$inferSelect;
+
+export type InsertStreamSession = z.infer<typeof insertStreamSessionSchema>;
+export type StreamSession = typeof streamSessions.$inferSelect;
 
 export type TimeSlotWithUser = TimeSlot & { user: User };
 export type BidWithUser = Bid & { user: User };
