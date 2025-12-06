@@ -17,8 +17,9 @@ import { Leaderboard } from "@/components/leaderboard";
 import { useToast } from "@/hooks/use-toast";
 import { useArenaSocket } from "@/hooks/use-arena-socket";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { ArrowLeft, Trophy, Users, Activity } from "lucide-react";
-import type { ArenaState, User } from "@/lib/types";
+import { ArrowLeft, Trophy, Users, Activity, Crown } from "lucide-react";
+import { KingDashboard } from "@/components/king-dashboard";
+import type { ArenaState, User, TimeSlotWithUser } from "@/lib/types";
 
 export default function Arena() {
   const { toast } = useToast();
@@ -121,12 +122,15 @@ export default function Arena() {
     checkoutMutation.mutate(amount);
   };
 
-  const currentKing = arenaState?.currentKing?.user || null;
+  const currentKingSlot = arenaState?.currentKing || null;
+  const currentKing = currentKingSlot?.user || null;
   const timeRemaining = localTimeRemaining ?? arenaState?.timeRemaining ?? 0;
   const highestBid = arenaState?.highestBid || 0;
   const queue = arenaState?.queue || [];
   const recentBids = arenaState?.recentBids || [];
   const currentContent = arenaState?.currentContent || null;
+  
+  const isCurrentKing = !!currentKingSlot && currentKing?.username === "demo_user";
 
   return (
     <div className="min-h-screen bg-background" data-testid="arena-page">
@@ -165,6 +169,11 @@ export default function Arena() {
 
             {isLoadingArena ? (
               <Skeleton className="h-48 rounded-xl" />
+            ) : isCurrentKing && currentKingSlot ? (
+              <KingDashboard
+                currentKing={currentKingSlot}
+                currentContent={currentContent}
+              />
             ) : (
               <KingContentDisplay
                 content={currentContent}
@@ -207,19 +216,25 @@ export default function Arena() {
             </div>
 
             <Tabs value={activeTab} onValueChange={setActiveTab} className="lg:hidden">
-              <TabsList className="grid w-full grid-cols-3">
+              <TabsList className={`grid w-full ${isCurrentKing ? "grid-cols-4" : "grid-cols-3"}`}>
                 <TabsTrigger value="queue" className="gap-1">
                   <Users className="h-4 w-4" />
-                  Queue
+                  <span className="hidden xs:inline">Queue</span>
                 </TabsTrigger>
                 <TabsTrigger value="activity" className="gap-1">
                   <Activity className="h-4 w-4" />
-                  Activity
+                  <span className="hidden xs:inline">Activity</span>
                 </TabsTrigger>
                 <TabsTrigger value="leaderboard" className="gap-1">
                   <Trophy className="h-4 w-4" />
-                  Top Kings
+                  <span className="hidden xs:inline">Top</span>
                 </TabsTrigger>
+                {isCurrentKing && (
+                  <TabsTrigger value="dashboard" className="gap-1">
+                    <Crown className="h-4 w-4" />
+                    <span className="hidden xs:inline">Content</span>
+                  </TabsTrigger>
+                )}
               </TabsList>
               <TabsContent value="queue" className="mt-4">
                 <QueueDisplay queue={queue} />
@@ -234,6 +249,14 @@ export default function Arena() {
                   <Leaderboard users={leaderboard || []} />
                 )}
               </TabsContent>
+              {isCurrentKing && currentKingSlot && (
+                <TabsContent value="dashboard" className="mt-4">
+                  <KingDashboard
+                    currentKing={currentKingSlot}
+                    currentContent={currentContent}
+                  />
+                </TabsContent>
+              )}
             </Tabs>
           </div>
 

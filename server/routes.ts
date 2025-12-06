@@ -298,6 +298,70 @@ export async function registerRoutes(
     }
   });
 
+  app.put("/api/content/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { title, description, imageUrl, linkUrl, linkText, contentType, userId, timeSlotId } = req.body;
+
+      if (!userId || !timeSlotId) {
+        return res.status(400).json({ error: "Missing required userId or timeSlotId for authorization" });
+      }
+
+      const currentSlot = await storage.getCurrentTimeSlot();
+      if (!currentSlot) {
+        return res.status(403).json({ error: "No active time slot" });
+      }
+
+      if (currentSlot.id !== timeSlotId) {
+        return res.status(403).json({ error: "Content can only be updated for the active time slot" });
+      }
+
+      if (currentSlot.userId !== userId) {
+        return res.status(403).json({ error: "Only the current king can update their content" });
+      }
+
+      const updateSchema = z.object({
+        title: z.string().max(200).nullable().optional(),
+        description: z.string().max(1000).nullable().optional(),
+        imageUrl: z.string().url().nullable().optional().or(z.literal("")),
+        linkUrl: z.string().url().nullable().optional().or(z.literal("")),
+        linkText: z.string().max(100).nullable().optional(),
+        contentType: z.enum(["image", "link", "text", "promotion"]).optional(),
+      });
+
+      const validatedData = updateSchema.parse({
+        title: title ?? null,
+        description: description ?? null,
+        imageUrl: imageUrl || null,
+        linkUrl: linkUrl || null,
+        linkText: linkText ?? null,
+        contentType: contentType || "promotion",
+      });
+
+      const content = await storage.updateKingContent(id, {
+        title: validatedData.title,
+        description: validatedData.description,
+        imageUrl: validatedData.imageUrl,
+        linkUrl: validatedData.linkUrl,
+        linkText: validatedData.linkText,
+        contentType: validatedData.contentType || "promotion",
+      });
+
+      if (!content) {
+        return res.status(404).json({ error: "Content not found" });
+      }
+
+      broadcast({ type: "arena_update" });
+      res.json(content);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      console.error("Error updating content:", error);
+      res.status(500).json({ error: "Failed to update content" });
+    }
+  });
+
   app.get("/api/stripe/publishable-key", async (req, res) => {
     try {
       const publishableKey = await getStripePublishableKey();

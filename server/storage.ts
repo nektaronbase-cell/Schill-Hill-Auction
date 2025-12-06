@@ -35,6 +35,7 @@ export interface IStorage {
 
   createKingContent(content: InsertKingContent): Promise<KingContent>;
   getContentByTimeSlot(timeSlotId: string): Promise<KingContent | null>;
+  updateKingContent(id: string, updates: Partial<KingContent>): Promise<KingContent | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -206,6 +207,15 @@ export class DatabaseStorage implements IStorage {
       .from(kingContent)
       .where(eq(kingContent.timeSlotId, timeSlotId));
     return content || null;
+  }
+
+  async updateKingContent(id: string, updates: Partial<KingContent>): Promise<KingContent | undefined> {
+    const [content] = await db
+      .update(kingContent)
+      .set(updates)
+      .where(eq(kingContent.id, id))
+      .returning();
+    return content || undefined;
   }
 }
 
