@@ -7,7 +7,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { isUnauthorizedError } from "@/lib/authUtils";
 import { CrownIcon } from "@/components/crown-icon";
 import { Save, ExternalLink, Image as ImageIcon, FileText, Loader2, Check } from "lucide-react";
 import type { KingContent, TimeSlotWithUser } from "@/lib/types";
@@ -19,6 +21,7 @@ interface KingDashboardProps {
 
 export function KingDashboard({ currentKing, currentContent }: KingDashboardProps) {
   const { toast } = useToast();
+  const { user } = useAuth();
   const [title, setTitle] = useState(currentContent?.title || "");
   const [description, setDescription] = useState(currentContent?.description || "");
   const [imageUrl, setImageUrl] = useState(currentContent?.imageUrl || "");
@@ -49,7 +52,6 @@ export function KingDashboard({ currentKing, currentContent }: KingDashboardProp
   const createContentMutation = useMutation({
     mutationFn: async (data: {
       timeSlotId: string;
-      userId: string;
       contentType: string;
       title: string;
       description: string;
@@ -69,6 +71,17 @@ export function KingDashboard({ currentKing, currentContent }: KingDashboardProp
       setHasChanges(false);
     },
     onError: (error: Error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Session Expired",
+          description: "Please log in again.",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
       toast({
         title: "Failed to Save",
         description: error.message || "Please try again.",
@@ -86,7 +99,6 @@ export function KingDashboard({ currentKing, currentContent }: KingDashboardProp
       imageUrl: string;
       linkUrl: string;
       linkText: string;
-      userId: string;
       timeSlotId: string;
     }) => {
       const response = await apiRequest("PUT", `/api/content/${data.id}`, data);
@@ -101,6 +113,17 @@ export function KingDashboard({ currentKing, currentContent }: KingDashboardProp
       setHasChanges(false);
     },
     onError: (error: Error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Session Expired",
+          description: "Please log in again.",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
       toast({
         title: "Failed to Update",
         description: error.message || "Please try again.",
@@ -121,13 +144,11 @@ export function KingDashboard({ currentKing, currentContent }: KingDashboardProp
         imageUrl,
         linkUrl,
         linkText,
-        userId: currentKing.userId,
         timeSlotId: currentKing.id,
       });
     } else {
       createContentMutation.mutate({
         timeSlotId: currentKing.id,
-        userId: currentKing.userId,
         contentType,
         title,
         description,

@@ -16,13 +16,16 @@ import { KingContentDisplay } from "@/components/king-content-display";
 import { Leaderboard } from "@/components/leaderboard";
 import { useToast } from "@/hooks/use-toast";
 import { useArenaSocket } from "@/hooks/use-arena-socket";
+import { useAuth } from "@/hooks/useAuth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { ArrowLeft, Trophy, Users, Activity, Crown } from "lucide-react";
+import { isUnauthorizedError } from "@/lib/authUtils";
+import { ArrowLeft, Trophy, Users, Activity, Crown, LogIn, LogOut } from "lucide-react";
 import { KingDashboard } from "@/components/king-dashboard";
 import type { ArenaState, User, TimeSlotWithUser } from "@/lib/types";
 
 export default function Arena() {
   const { toast } = useToast();
+  const { user, isLoading: isLoadingAuth, isAuthenticated } = useAuth();
   const [activeTab, setActiveTab] = useState("queue");
   const [localTimeRemaining, setLocalTimeRemaining] = useState<number | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
@@ -110,6 +113,17 @@ export default function Arena() {
       }
     },
     onError: (error: Error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Login Required",
+          description: "Please log in to place a bid.",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
       toast({
         title: "Checkout Failed",
         description: error.message || "Failed to start checkout. Please try again.",
@@ -130,7 +144,7 @@ export default function Arena() {
   const recentBids = arenaState?.recentBids || [];
   const currentContent = arenaState?.currentContent || null;
   
-  const isCurrentKing = !!currentKingSlot && currentKing?.username === "demo_user";
+  const isCurrentKing = !!currentKingSlot && !!user && currentKingSlot.userId === user.id;
 
   return (
     <div className="min-h-screen bg-background" data-testid="arena-page">
@@ -148,6 +162,21 @@ export default function Arena() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {isAuthenticated ? (
+              <a href="/api/logout">
+                <Button variant="ghost" size="sm" data-testid="button-logout">
+                  <LogOut className="h-4 w-4 mr-2" />
+                  <span className="hidden sm:inline">Logout</span>
+                </Button>
+              </a>
+            ) : (
+              <a href="/api/login">
+                <Button variant="default" size="sm" data-testid="button-login">
+                  <LogIn className="h-4 w-4 mr-2" />
+                  <span className="hidden sm:inline">Login</span>
+                </Button>
+              </a>
+            )}
             <ThemeToggle />
           </div>
         </div>

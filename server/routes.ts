@@ -5,6 +5,7 @@ import { storage } from "./storage";
 import { insertBidSchema, insertUserSchema } from "@shared/schema";
 import { z } from "zod";
 import { getUncachableStripeClient, getStripePublishableKey } from "./stripeClient";
+import { setupAuth, isAuthenticated } from "./replitAuth";
 
 const pendingBids = new Map<string, { amount: number; userId: string }>();
 const processedSessions = new Set<string>();
@@ -92,6 +93,8 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  await setupAuth(app);
+
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
 
   wss.on("connection", (ws) => {
@@ -108,6 +111,17 @@ export async function registerRoutes(
   });
 
   await initializeArena();
+
+  app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
 
   app.get("/api/arena", async (req, res) => {
     try {
@@ -271,12 +285,18 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/content", async (req, res) => {
+  app.post("/api/content", isAuthenticated, async (req: any, res) => {
     try {
-      const { timeSlotId, userId, contentType, title, description, imageUrl, linkUrl, linkText } = req.body;
+      const userId = req.user.claims.sub;
+      const { timeSlotId, contentType, title, description, imageUrl, linkUrl, linkText } = req.body;
 
-      if (!timeSlotId || !userId || !contentType) {
+      if (!timeSlotId || !contentType) {
         return res.status(400).json({ error: "Missing required fields" });
+      }
+
+      const currentSlot = await storage.getCurrentTimeSlot();
+      if (!currentSlot || currentSlot.id !== timeSlotId || currentSlot.userId !== userId) {
+        return res.status(403).json({ error: "You can only create content for your active time slot" });
       }
 
       const content = await storage.createKingContent({
@@ -298,13 +318,14 @@ export async function registerRoutes(
     }
   });
 
-  app.put("/api/content/:id", async (req, res) => {
+  app.put("/api/content/:id", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const { title, description, imageUrl, linkUrl, linkText, contentType, userId, timeSlotId } = req.body;
+      const userId = req.user.claims.sub;
+      const { title, description, imageUrl, linkUrl, linkText, contentType, timeSlotId } = req.body;
 
-      if (!userId || !timeSlotId) {
-        return res.status(400).json({ error: "Missing required userId or timeSlotId for authorization" });
+      if (!timeSlotId) {
+        return res.status(400).json({ error: "Missing required timeSlotId" });
       }
 
       const currentSlot = await storage.getCurrentTimeSlot();
@@ -372,7 +393,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/checkout", async (req, res) => {
+  app.post("/api/checkout", isAuthenticated, async (req: any, res) => {
     try {
       const { amount } = req.body;
 
@@ -390,15 +411,10 @@ export async function registerRoutes(
         });
       }
 
-      let user = await storage.getUserByUsername("demo_user");
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
       if (!user) {
-        user = await storage.createUser({
-          username: "demo_user",
-          displayName: "Demo User",
-          avatarUrl: null,
-          totalAirtime: 0,
-          totalSpent: 0,
-        });
+        return res.status(404).json({ error: "User not found. Please log in again." });
       }
 
       const stripe = await getUncachableStripeClient();
