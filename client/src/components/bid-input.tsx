@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CrownIcon } from "@/components/crown-icon";
-import { DollarSign, Plus } from "lucide-react";
+import { DollarSign, Plus, CreditCard } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface BidInputProps {
@@ -11,6 +11,7 @@ interface BidInputProps {
   onPlaceBid: (amount: number) => void;
   isLoading?: boolean;
   disabled?: boolean;
+  useStripeCheckout?: boolean;
 }
 
 const QUICK_INCREMENTS = [5, 10, 25, 50];
@@ -21,6 +22,7 @@ export function BidInput({
   onPlaceBid,
   isLoading = false,
   disabled = false,
+  useStripeCheckout = true,
 }: BidInputProps) {
   const [bidAmount, setBidAmount] = useState(
     currentHighestBid + minimumIncrement
@@ -89,8 +91,12 @@ export function BidInput({
           disabled={!isValidBid || isLoading || disabled}
           data-testid="button-place-bid"
         >
-          <CrownIcon className="h-5 w-5 mr-2" />
-          {isLoading ? "Placing Bid..." : "Claim the Throne"}
+          {useStripeCheckout ? (
+            <CreditCard className="h-5 w-5 mr-2" />
+          ) : (
+            <CrownIcon className="h-5 w-5 mr-2" />
+          )}
+          {isLoading ? "Processing..." : useStripeCheckout ? "Pay & Claim Throne" : "Claim the Throne"}
         </Button>
       </form>
 

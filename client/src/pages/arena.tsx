@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +24,8 @@ export default function Arena() {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("queue");
   const [localTimeRemaining, setLocalTimeRemaining] = useState<number | null>(null);
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const searchString = useSearch();
 
   const { data: arenaState, isLoading: isLoadingArena } = useQuery<ArenaState>({
     queryKey: ["/api/arena"],
@@ -54,30 +56,69 @@ export default function Arena() {
     }
   }, [arenaState?.timeRemaining, localTimeRemaining]);
 
-  const placeBidMutation = useMutation({
+  useEffect(() => {
+    const params = new URLSearchParams(searchString);
+    const payment = params.get('payment');
+    const sessionId = params.get('session_id');
+
+    if (payment === 'success' && sessionId && !isProcessingPayment) {
+      setIsProcessingPayment(true);
+      
+      apiRequest("POST", "/api/checkout/complete", { sessionId })
+        .then((response) => response.json())
+        .then((data) => {
+          if (data.success) {
+            toast({
+              title: "Bid Placed!",
+              description: "Payment successful. Your bid is now in the queue!",
+            });
+            queryClient.invalidateQueries({ queryKey: ["/api/arena"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/leaderboard"] });
+          }
+          window.history.replaceState({}, '', '/arena');
+        })
+        .catch((error) => {
+          toast({
+            title: "Payment Error",
+            description: error.message || "There was an issue processing your payment.",
+            variant: "destructive",
+          });
+          window.history.replaceState({}, '', '/arena');
+        })
+        .finally(() => {
+          setIsProcessingPayment(false);
+        });
+    } else if (payment === 'cancelled') {
+      toast({
+        title: "Payment Cancelled",
+        description: "Your bid was not placed. You can try again.",
+        variant: "destructive",
+      });
+      window.history.replaceState({}, '', '/arena');
+    }
+  }, [searchString, toast, isProcessingPayment]);
+
+  const checkoutMutation = useMutation({
     mutationFn: async (amount: number) => {
-      const response = await apiRequest("POST", "/api/bids", { amount });
+      const response = await apiRequest("POST", "/api/checkout", { amount });
       return response.json();
     },
-    onSuccess: () => {
-      toast({
-        title: "Bid Placed!",
-        description: "Your bid has been submitted. Good luck!",
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/arena"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/leaderboard"] });
+    onSuccess: (data: { url: string; sessionId: string }) => {
+      if (data.url) {
+        window.location.href = data.url;
+      }
     },
     onError: (error: Error) => {
       toast({
-        title: "Bid Failed",
-        description: error.message || "Failed to place bid. Please try again.",
+        title: "Checkout Failed",
+        description: error.message || "Failed to start checkout. Please try again.",
         variant: "destructive",
       });
     },
   });
 
   const handlePlaceBid = (amount: number) => {
-    placeBidMutation.mutate(amount);
+    checkoutMutation.mutate(amount);
   };
 
   const currentKing = arenaState?.currentKing?.user || null;
@@ -157,7 +198,7 @@ export default function Arena() {
                       <BidInput
                         currentHighestBid={highestBid}
                         onPlaceBid={handlePlaceBid}
-                        isLoading={placeBidMutation.isPending}
+                        isLoading={checkoutMutation.isPending || isProcessingPayment}
                       />
                     </>
                   )}
@@ -223,7 +264,7 @@ export default function Arena() {
                     <BidInput
                       currentHighestBid={highestBid}
                       onPlaceBid={handlePlaceBid}
-                      isLoading={placeBidMutation.isPending}
+                      isLoading={checkoutMutation.isPending || isProcessingPayment}
                     />
                   </>
                 )}

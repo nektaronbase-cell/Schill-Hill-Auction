@@ -4,6 +4,10 @@ import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { insertBidSchema, insertUserSchema } from "@shared/schema";
 import { z } from "zod";
+import { getUncachableStripeClient, getStripePublishableKey } from "./stripeClient";
+
+const pendingBids = new Map<string, { amount: number; userId: string }>();
+const processedSessions = new Set<string>();
 
 let arenaState = {
   timeRemaining: 0,
@@ -293,6 +297,201 @@ export async function registerRoutes(
       res.status(500).json({ error: "Failed to create content" });
     }
   });
+
+  app.get("/api/stripe/publishable-key", async (req, res) => {
+    try {
+      const publishableKey = await getStripePublishableKey();
+      res.json({ publishableKey });
+    } catch (error) {
+      console.error("Error fetching Stripe publishable key:", error);
+      res.status(500).json({ error: "Failed to fetch Stripe configuration" });
+    }
+  });
+
+  app.post("/api/checkout", async (req, res) => {
+    try {
+      const { amount } = req.body;
+
+      if (!amount || typeof amount !== "number" || !Number.isFinite(amount)) {
+        return res.status(400).json({ error: "Amount is required and must be a valid number" });
+      }
+
+      if (amount <= 0) {
+        return res.status(400).json({ error: "Amount must be a positive number" });
+      }
+
+      if (amount <= arenaState.highestBid) {
+        return res.status(400).json({ 
+          error: `Bid must be higher than current highest bid of $${arenaState.highestBid}` 
+        });
+      }
+
+      let user = await storage.getUserByUsername("demo_user");
+      if (!user) {
+        user = await storage.createUser({
+          username: "demo_user",
+          displayName: "Demo User",
+          avatarUrl: null,
+          totalAirtime: 0,
+          totalSpent: 0,
+        });
+      }
+
+      const stripe = await getUncachableStripeClient();
+      const baseUrl = `https://${process.env.REPLIT_DOMAINS?.split(',')[0]}`;
+
+      const session = await stripe.checkout.sessions.create({
+        payment_method_types: ['card'],
+        line_items: [
+          {
+            price_data: {
+              currency: 'usd',
+              product_data: {
+                name: 'KOTS Throne Bid',
+                description: `Bid for $${amount} - 2 minutes guaranteed airtime`,
+              },
+              unit_amount: Math.round(amount * 100),
+            },
+            quantity: 1,
+          },
+        ],
+        mode: 'payment',
+        success_url: `${baseUrl}/arena?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${baseUrl}/arena?payment=cancelled`,
+        metadata: {
+          bidAmount: amount.toString(),
+          userId: user.id,
+        },
+      });
+
+      pendingBids.set(session.id, { amount, userId: user.id });
+
+      res.json({ 
+        sessionId: session.id, 
+        url: session.url 
+      });
+    } catch (error) {
+      console.error("Error creating checkout session:", error);
+      res.status(500).json({ error: "Failed to create checkout session" });
+    }
+  });
+
+  app.post("/api/checkout/complete", async (req, res) => {
+    try {
+      const { sessionId } = req.body;
+
+      if (!sessionId) {
+        return res.status(400).json({ error: "Session ID is required" });
+      }
+
+      if (processedSessions.has(sessionId)) {
+        return res.json({ success: true, alreadyProcessed: true, message: "This payment has already been processed" });
+      }
+
+      const stripe = await getUncachableStripeClient();
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+      if (session.payment_status !== 'paid') {
+        return res.status(400).json({ error: "Payment not completed" });
+      }
+
+      processedSessions.add(sessionId);
+
+      const pendingBid = pendingBids.get(sessionId);
+      if (!pendingBid) {
+        const amount = parseFloat(session.metadata?.bidAmount || '0');
+        const userId = session.metadata?.userId;
+
+        if (!amount || !userId) {
+          processedSessions.delete(sessionId);
+          return res.status(400).json({ error: "Invalid session data" });
+        }
+
+        const user = await storage.getUser(userId);
+        if (!user) {
+          processedSessions.delete(sessionId);
+          return res.status(404).json({ error: "User not found" });
+        }
+
+        const bid = await processBidPayment(amount, user);
+        return res.json({ success: true, bid });
+      }
+
+      const { amount, userId } = pendingBid;
+      pendingBids.delete(sessionId);
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        processedSessions.delete(sessionId);
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const bid = await processBidPayment(amount, user);
+      res.json({ success: true, bid });
+    } catch (error) {
+      console.error("Error completing checkout:", error);
+      res.status(500).json({ error: "Failed to complete checkout" });
+    }
+  });
+
+  async function processBidPayment(amount: number, user: NonNullable<Awaited<ReturnType<typeof storage.getUser>>>) {
+    const bidData = insertBidSchema.parse({
+      userId: user.id,
+      amount,
+      status: "active",
+    });
+
+    const bid = await storage.createBid(bidData);
+
+    await storage.updateUser(user.id, {
+      totalSpent: user.totalSpent + amount,
+    });
+
+    arenaState.highestBid = amount;
+
+    const currentSlot = await storage.getCurrentTimeSlot();
+
+    if (!currentSlot) {
+      const now = new Date();
+      const endTime = new Date(now.getTime() + 120 * 1000);
+
+      await storage.createTimeSlot({
+        userId: user.id,
+        startTime: now,
+        endTime: endTime,
+        duration: 120,
+        bidAmount: amount,
+        status: "active",
+        isLocked: false,
+        position: 0,
+      });
+
+      arenaState.timeRemaining = 120;
+
+      await storage.updateUser(user.id, {
+        totalAirtime: user.totalAirtime + 120,
+      });
+    } else {
+      const queue = await storage.getQueuedTimeSlots();
+      const nextPosition = queue.length + 1;
+
+      await storage.createTimeSlot({
+        userId: user.id,
+        startTime: null,
+        endTime: null,
+        duration: 120,
+        bidAmount: amount,
+        status: "queued",
+        isLocked: false,
+        position: nextPosition,
+      });
+    }
+
+    broadcast({ type: "new_bid", bid });
+    broadcast({ type: "arena_update" });
+
+    return bid;
+  }
 
   return httpServer;
 }
