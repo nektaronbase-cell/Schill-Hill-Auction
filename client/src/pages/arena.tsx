@@ -1,0 +1,247 @@
+import { useState, useEffect, useCallback } from "react";
+import { Link } from "wouter";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { CrownIcon } from "@/components/crown-icon";
+import { CountdownTimer } from "@/components/countdown-timer";
+import { BidInput } from "@/components/bid-input";
+import { VideoPlayer } from "@/components/video-player";
+import { QueueDisplay } from "@/components/queue-display";
+import { BidActivity } from "@/components/bid-activity";
+import { KingContentDisplay } from "@/components/king-content-display";
+import { Leaderboard } from "@/components/leaderboard";
+import { useToast } from "@/hooks/use-toast";
+import { useArenaSocket } from "@/hooks/use-arena-socket";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { ArrowLeft, Trophy, Users, Activity } from "lucide-react";
+import type { ArenaState, User } from "@/lib/types";
+
+export default function Arena() {
+  const { toast } = useToast();
+  const [activeTab, setActiveTab] = useState("queue");
+  const [localTimeRemaining, setLocalTimeRemaining] = useState<number | null>(null);
+
+  const { data: arenaState, isLoading: isLoadingArena } = useQuery<ArenaState>({
+    queryKey: ["/api/arena"],
+    refetchInterval: 10000,
+  });
+
+  const { data: leaderboard, isLoading: isLoadingLeaderboard } = useQuery<User[]>({
+    queryKey: ["/api/leaderboard"],
+    refetchInterval: 30000,
+  });
+
+  const handleTimerTick = useCallback((timeRemaining: number) => {
+    setLocalTimeRemaining(timeRemaining);
+  }, []);
+
+  const handleArenaUpdate = useCallback(() => {
+    setLocalTimeRemaining(null);
+  }, []);
+
+  useArenaSocket({
+    onTimerTick: handleTimerTick,
+    onArenaUpdate: handleArenaUpdate,
+  });
+
+  useEffect(() => {
+    if (arenaState?.timeRemaining !== undefined && localTimeRemaining === null) {
+      setLocalTimeRemaining(arenaState.timeRemaining);
+    }
+  }, [arenaState?.timeRemaining, localTimeRemaining]);
+
+  const placeBidMutation = useMutation({
+    mutationFn: async (amount: number) => {
+      const response = await apiRequest("POST", "/api/bids", { amount });
+      return response.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Bid Placed!",
+        description: "Your bid has been submitted. Good luck!",
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/arena"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/leaderboard"] });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Bid Failed",
+        description: error.message || "Failed to place bid. Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handlePlaceBid = (amount: number) => {
+    placeBidMutation.mutate(amount);
+  };
+
+  const currentKing = arenaState?.currentKing?.user || null;
+  const timeRemaining = localTimeRemaining ?? arenaState?.timeRemaining ?? 0;
+  const highestBid = arenaState?.highestBid || 0;
+  const queue = arenaState?.queue || [];
+  const recentBids = arenaState?.recentBids || [];
+  const currentContent = arenaState?.currentContent || null;
+
+  return (
+    <div className="min-h-screen bg-background" data-testid="arena-page">
+      <header className="sticky top-0 z-50 border-b border-border bg-background/95 backdrop-blur-sm">
+        <div className="container mx-auto px-4 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <Link href="/">
+              <Button variant="ghost" size="icon" data-testid="button-back-home">
+                <ArrowLeft className="h-5 w-5" />
+              </Button>
+            </Link>
+            <div className="flex items-center gap-2">
+              <CrownIcon className="h-6 w-6" />
+              <span className="font-display font-bold text-lg hidden sm:inline">KOTS Arena</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+          </div>
+        </div>
+      </header>
+
+      <main className="container mx-auto px-4 py-6">
+        <div className="grid lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            {isLoadingArena ? (
+              <Skeleton className="aspect-video rounded-xl" />
+            ) : (
+              <VideoPlayer
+                currentKing={currentKing}
+                timeRemaining={timeRemaining}
+                viewerCount={142}
+                isLive={!!currentKing}
+              />
+            )}
+
+            {isLoadingArena ? (
+              <Skeleton className="h-48 rounded-xl" />
+            ) : (
+              <KingContentDisplay
+                content={currentContent}
+                king={currentKing}
+              />
+            )}
+
+            <div className="block lg:hidden">
+              <Card className="border-card-border" data-testid="mobile-bidding-card">
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base font-display">
+                    <CrownIcon className="h-5 w-5" />
+                    Place Your Bid
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {isLoadingArena ? (
+                    <div className="space-y-4">
+                      <Skeleton className="h-10 w-full" />
+                      <Skeleton className="h-14 w-full" />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex justify-center mb-4">
+                        <CountdownTimer
+                          timeRemaining={timeRemaining}
+                          totalDuration={120}
+                          size="md"
+                        />
+                      </div>
+                      <BidInput
+                        currentHighestBid={highestBid}
+                        onPlaceBid={handlePlaceBid}
+                        isLoading={placeBidMutation.isPending}
+                      />
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="lg:hidden">
+              <TabsList className="grid w-full grid-cols-3">
+                <TabsTrigger value="queue" className="gap-1">
+                  <Users className="h-4 w-4" />
+                  Queue
+                </TabsTrigger>
+                <TabsTrigger value="activity" className="gap-1">
+                  <Activity className="h-4 w-4" />
+                  Activity
+                </TabsTrigger>
+                <TabsTrigger value="leaderboard" className="gap-1">
+                  <Trophy className="h-4 w-4" />
+                  Top Kings
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="queue" className="mt-4">
+                <QueueDisplay queue={queue} />
+              </TabsContent>
+              <TabsContent value="activity" className="mt-4">
+                <BidActivity bids={recentBids} />
+              </TabsContent>
+              <TabsContent value="leaderboard" className="mt-4">
+                {isLoadingLeaderboard ? (
+                  <Skeleton className="h-[350px] rounded-xl" />
+                ) : (
+                  <Leaderboard users={leaderboard || []} />
+                )}
+              </TabsContent>
+            </Tabs>
+          </div>
+
+          <div className="hidden lg:block space-y-6">
+            <Card className="border-card-border" data-testid="desktop-bidding-card">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base font-display">
+                  <CrownIcon className="h-5 w-5" />
+                  Claim the Throne
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {isLoadingArena ? (
+                  <div className="space-y-4">
+                    <Skeleton className="h-32 w-32 rounded-full mx-auto" />
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-14 w-full" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex justify-center mb-6">
+                      <CountdownTimer
+                        timeRemaining={timeRemaining}
+                        totalDuration={120}
+                        size="lg"
+                      />
+                    </div>
+                    <BidInput
+                      currentHighestBid={highestBid}
+                      onPlaceBid={handlePlaceBid}
+                      isLoading={placeBidMutation.isPending}
+                    />
+                  </>
+                )}
+              </CardContent>
+            </Card>
+
+            <QueueDisplay queue={queue} />
+
+            <BidActivity bids={recentBids} />
+
+            {isLoadingLeaderboard ? (
+              <Skeleton className="h-[350px] rounded-xl" />
+            ) : (
+              <Leaderboard users={leaderboard || []} />
+            )}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}

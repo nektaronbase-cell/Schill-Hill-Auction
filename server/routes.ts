@@ -1,16 +1,298 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
+import { insertBidSchema, insertUserSchema } from "@shared/schema";
+import { z } from "zod";
+
+let arenaState = {
+  timeRemaining: 0,
+  highestBid: 0,
+  timerInterval: null as NodeJS.Timeout | null,
+};
+
+const clients = new Set<WebSocket>();
+
+function broadcast(message: object) {
+  const data = JSON.stringify(message);
+  clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(data);
+    }
+  });
+}
+
+async function initializeArena() {
+  const currentSlot = await storage.getCurrentTimeSlot();
+  if (currentSlot && currentSlot.endTime) {
+    const endTime = new Date(currentSlot.endTime).getTime();
+    const now = Date.now();
+    arenaState.timeRemaining = Math.max(0, Math.floor((endTime - now) / 1000));
+  }
+
+  const highestBid = await storage.getHighestActiveBid();
+  arenaState.highestBid = highestBid || 5;
+
+  if (arenaState.timerInterval) {
+    clearInterval(arenaState.timerInterval);
+  }
+
+  arenaState.timerInterval = setInterval(async () => {
+    if (arenaState.timeRemaining > 0) {
+      arenaState.timeRemaining--;
+      broadcast({ type: "timer_tick", timeRemaining: arenaState.timeRemaining });
+    } else {
+      const currentSlot = await storage.getCurrentTimeSlot();
+      if (currentSlot) {
+        await storage.updateTimeSlot(currentSlot.id, { status: "completed" });
+        
+        const queue = await storage.getQueuedTimeSlots();
+        if (queue.length > 0) {
+          const nextSlot = queue[0];
+          const now = new Date();
+          const endTime = new Date(now.getTime() + (nextSlot.duration || 120) * 1000);
+          
+          await storage.updateTimeSlot(nextSlot.id, {
+            status: "active",
+            startTime: now,
+            endTime: endTime,
+            position: 0,
+          });
+          
+          for (let i = 1; i < queue.length; i++) {
+            await storage.updateTimeSlot(queue[i].id, { position: i });
+          }
+          
+          arenaState.timeRemaining = Math.max(0, Math.floor((endTime.getTime() - Date.now()) / 1000));
+          arenaState.highestBid = nextSlot.bidAmount;
+          
+          const user = await storage.getUser(nextSlot.userId);
+          if (user) {
+            await storage.updateUser(nextSlot.userId, {
+              totalAirtime: user.totalAirtime + (nextSlot.duration || 120),
+            });
+          }
+        } else {
+          arenaState.timeRemaining = 0;
+          arenaState.highestBid = 5;
+        }
+        
+        broadcast({ type: "arena_update" });
+        broadcast({ type: "leaderboard_update" });
+      }
+    }
+  }, 1000);
+}
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // put application routes here
-  // prefix all routes with /api
+  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
 
-  // use storage to perform CRUD operations on the storage interface
-  // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
+  wss.on("connection", (ws) => {
+    clients.add(ws);
+
+    ws.on("close", () => {
+      clients.delete(ws);
+    });
+
+    ws.on("error", (error) => {
+      console.error("WebSocket error:", error);
+      clients.delete(ws);
+    });
+  });
+
+  await initializeArena();
+
+  app.get("/api/arena", async (req, res) => {
+    try {
+      const currentKing = await storage.getCurrentTimeSlot();
+      const queue = await storage.getQueuedTimeSlots();
+      const recentBids = await storage.getRecentBids(20);
+      
+      let currentContent = null;
+      if (currentKing) {
+        currentContent = await storage.getContentByTimeSlot(currentKing.id);
+      }
+
+      res.json({
+        currentKing,
+        currentContent,
+        queue,
+        recentBids,
+        highestBid: arenaState.highestBid,
+        timeRemaining: arenaState.timeRemaining,
+      });
+    } catch (error) {
+      console.error("Error fetching arena state:", error);
+      res.status(500).json({ error: "Failed to fetch arena state" });
+    }
+  });
+
+  app.get("/api/leaderboard", async (req, res) => {
+    try {
+      const topUsers = await storage.getTopUsers(20);
+      res.json(topUsers);
+    } catch (error) {
+      console.error("Error fetching leaderboard:", error);
+      res.status(500).json({ error: "Failed to fetch leaderboard" });
+    }
+  });
+
+  app.post("/api/bids", async (req, res) => {
+    try {
+      const { amount } = req.body;
+
+      if (!amount || typeof amount !== "number" || !Number.isFinite(amount)) {
+        return res.status(400).json({ error: "Amount is required and must be a valid finite number" });
+      }
+      
+      if (amount <= 0) {
+        return res.status(400).json({ error: "Amount must be a positive number" });
+      }
+
+      if (amount <= arenaState.highestBid) {
+        return res.status(400).json({ 
+          error: `Bid must be higher than current highest bid of $${arenaState.highestBid}` 
+        });
+      }
+
+      let user = await storage.getUserByUsername("demo_user");
+      if (!user) {
+        user = await storage.createUser({
+          username: "demo_user",
+          displayName: "Demo User",
+          avatarUrl: null,
+          totalAirtime: 0,
+          totalSpent: 0,
+        });
+      }
+
+      const bidData = insertBidSchema.parse({
+        userId: user.id,
+        amount,
+        status: "active",
+      });
+
+      const bid = await storage.createBid(bidData);
+
+      await storage.updateUser(user.id, {
+        totalSpent: user.totalSpent + amount,
+      });
+
+      arenaState.highestBid = amount;
+
+      const currentSlot = await storage.getCurrentTimeSlot();
+      
+      if (!currentSlot) {
+        const now = new Date();
+        const endTime = new Date(now.getTime() + 120 * 1000);
+
+        await storage.createTimeSlot({
+          userId: user.id,
+          startTime: now,
+          endTime: endTime,
+          duration: 120,
+          bidAmount: amount,
+          status: "active",
+          isLocked: false,
+          position: 0,
+        });
+
+        arenaState.timeRemaining = 120;
+
+        await storage.updateUser(user.id, {
+          totalAirtime: user.totalAirtime + 120,
+        });
+      } else {
+        const queue = await storage.getQueuedTimeSlots();
+        const nextPosition = queue.length + 1;
+
+        await storage.createTimeSlot({
+          userId: user.id,
+          startTime: null,
+          endTime: null,
+          duration: 120,
+          bidAmount: amount,
+          status: "queued",
+          isLocked: false,
+          position: nextPosition,
+        });
+      }
+
+      broadcast({ type: "new_bid", bid });
+      broadcast({ type: "arena_update" });
+
+      res.json({ success: true, bid });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      console.error("Error placing bid:", error);
+      res.status(500).json({ error: "Failed to place bid" });
+    }
+  });
+
+  app.post("/api/users", async (req, res) => {
+    try {
+      const validatedData = insertUserSchema.parse(req.body);
+      const existingUser = await storage.getUserByUsername(validatedData.username);
+      
+      if (existingUser) {
+        return res.status(400).json({ error: "Username already exists" });
+      }
+
+      const user = await storage.createUser(validatedData);
+      res.json(user);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      console.error("Error creating user:", error);
+      res.status(500).json({ error: "Failed to create user" });
+    }
+  });
+
+  app.get("/api/users/:id", async (req, res) => {
+    try {
+      const user = await storage.getUser(req.params.id);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ error: "Failed to fetch user" });
+    }
+  });
+
+  app.post("/api/content", async (req, res) => {
+    try {
+      const { timeSlotId, userId, contentType, title, description, imageUrl, linkUrl, linkText } = req.body;
+
+      if (!timeSlotId || !userId || !contentType) {
+        return res.status(400).json({ error: "Missing required fields" });
+      }
+
+      const content = await storage.createKingContent({
+        timeSlotId,
+        userId,
+        contentType,
+        title: title || null,
+        description: description || null,
+        imageUrl: imageUrl || null,
+        linkUrl: linkUrl || null,
+        linkText: linkText || null,
+      });
+
+      broadcast({ type: "arena_update" });
+      res.json(content);
+    } catch (error) {
+      console.error("Error creating content:", error);
+      res.status(500).json({ error: "Failed to create content" });
+    }
+  });
 
   return httpServer;
 }
