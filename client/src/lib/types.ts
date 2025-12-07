@@ -55,3 +55,9 @@ export interface ArenaState {
   highestBid: number;
   timeRemaining: number;
 }
+
+export interface StreamStatus {
+  isLive: boolean;
+  broadcasterId: string | null;
+  timeSlotId: string | null;
+}

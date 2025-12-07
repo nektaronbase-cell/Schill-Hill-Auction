@@ -14,12 +14,14 @@ import { QueueDisplay } from "@/components/queue-display";
 import { BidActivity } from "@/components/bid-activity";
 import { KingContentDisplay } from "@/components/king-content-display";
 import { Leaderboard } from "@/components/leaderboard";
+import { KingBroadcastPanel } from "@/components/king-broadcast-panel";
 import { useToast } from "@/hooks/use-toast";
 import { useArenaSocket } from "@/hooks/use-arena-socket";
+import { useLiveStream } from "@/hooks/use-live-stream";
 import { useAuth } from "@/hooks/useAuth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
-import { ArrowLeft, Trophy, Users, Activity, Crown, LogIn, LogOut } from "lucide-react";
+import { ArrowLeft, Trophy, Users, Activity, Crown, LogIn, LogOut, Video } from "lucide-react";
 import { KingDashboard } from "@/components/king-dashboard";
 import type { ArenaState, User, TimeSlotWithUser } from "@/lib/types";
 
@@ -30,6 +32,38 @@ export default function Arena() {
   const [localTimeRemaining, setLocalTimeRemaining] = useState<number | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const searchString = useSearch();
+
+  const {
+    isConnected: isStreamConnected,
+    isBroadcasting,
+    streamStatus,
+    localStream,
+    remoteStream,
+    startBroadcast,
+    stopBroadcast,
+    subscribeToStream,
+  } = useLiveStream({
+    userId: user?.id,
+    onStreamStarted: () => {
+      toast({
+        title: "Stream Started",
+        description: "The King is now broadcasting live!",
+      });
+    },
+    onStreamStopped: () => {
+      toast({
+        title: "Stream Ended",
+        description: "The live broadcast has ended.",
+      });
+    },
+    onError: (error) => {
+      toast({
+        title: "Stream Error",
+        description: error,
+        variant: "destructive",
+      });
+    },
+  });
 
   const { data: arenaState, isLoading: isLoadingArena } = useQuery<ArenaState>({
     queryKey: ["/api/arena"],
@@ -146,6 +180,12 @@ export default function Arena() {
   
   const isCurrentKing = !!currentKingSlot && !!user && currentKingSlot.userId === user.id;
 
+  useEffect(() => {
+    if (streamStatus.isLive && !isBroadcasting && !isCurrentKing) {
+      subscribeToStream();
+    }
+  }, [streamStatus.isLive, isBroadcasting, isCurrentKing, subscribeToStream]);
+
   return (
     <div className="min-h-screen bg-background" data-testid="arena-page">
       <header className="sticky top-0 z-50 border-b border-border bg-background/95 backdrop-blur-sm">
@@ -192,7 +232,19 @@ export default function Arena() {
                 currentKing={currentKing}
                 timeRemaining={timeRemaining}
                 viewerCount={142}
-                isLive={!!currentKing}
+                isLive={streamStatus.isLive}
+                remoteStream={remoteStream}
+                isStreaming={streamStatus.isLive}
+              />
+            )}
+
+            {isCurrentKing && (
+              <KingBroadcastPanel
+                isBroadcasting={isBroadcasting}
+                localStream={localStream}
+                onStartBroadcast={startBroadcast}
+                onStopBroadcast={stopBroadcast}
+                isConnected={isStreamConnected}
               />
             )}
 

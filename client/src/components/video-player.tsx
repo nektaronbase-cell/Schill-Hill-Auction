@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { CrownIcon } from "@/components/crown-icon";
-import { Radio, Users } from "lucide-react";
+import { Radio, Users, Volume2, VolumeX } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import type { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -11,21 +12,42 @@ interface VideoPlayerProps {
   timeRemaining: number;
   viewerCount?: number;
   isLive?: boolean;
+  remoteStream?: MediaStream | null;
+  isStreaming?: boolean;
 }
 
 export function VideoPlayer({
   currentKing,
   timeRemaining,
   viewerCount = 0,
-  isLive = true,
+  isLive = false,
+  remoteStream = null,
+  isStreaming = false,
 }: VideoPlayerProps) {
   const [isHovered, setIsHovered] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    if (videoRef.current && remoteStream) {
+      videoRef.current.srcObject = remoteStream;
+    }
+  }, [remoteStream]);
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
+
+  const toggleMute = () => {
+    if (videoRef.current) {
+      videoRef.current.muted = !videoRef.current.muted;
+      setIsMuted(videoRef.current.muted);
+    }
+  };
+
+  const hasVideoStream = remoteStream && isStreaming;
 
   return (
     <div
@@ -34,7 +56,18 @@ export function VideoPlayer({
       onMouseLeave={() => setIsHovered(false)}
       data-testid="video-player"
     >
-      <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/70" />
+      {hasVideoStream && (
+        <video
+          ref={videoRef}
+          autoPlay
+          muted={isMuted}
+          playsInline
+          className="absolute inset-0 w-full h-full object-cover"
+          data-testid="remote-video-stream"
+        />
+      )}
+      
+      <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/70 pointer-events-none" />
       
       {!currentKing ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center text-white">
@@ -44,15 +77,19 @@ export function VideoPlayer({
         </div>
       ) : (
         <>
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="text-center text-white">
-              <CrownIcon className="h-24 w-24 mx-auto mb-4" animated />
-              <p className="text-2xl font-display font-bold">
-                {currentKing.displayName} is the King!
-              </p>
-              <p className="text-white/70 mt-2">Promoting their content now</p>
+          {!hasVideoStream && (
+            <div className="absolute inset-0 flex items-center justify-center">
+              <div className="text-center text-white">
+                <CrownIcon className="h-24 w-24 mx-auto mb-4" animated />
+                <p className="text-2xl font-display font-bold">
+                  {currentKing.displayName} is the King!
+                </p>
+                <p className="text-white/70 mt-2">
+                  {isLive ? "Broadcasting soon..." : "Promoting their content now"}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           <div
             className={cn(
@@ -79,7 +116,7 @@ export function VideoPlayer({
             </div>
 
             <div className="flex items-center gap-2">
-              {isLive && (
+              {isStreaming && (
                 <Badge variant="destructive" className="gap-1">
                   <Radio className="h-3 w-3 animate-pulse" />
                   LIVE
@@ -108,6 +145,22 @@ export function VideoPlayer({
                 </Badge>
                 <span className="text-white/70 text-sm">remaining</span>
               </div>
+              
+              {hasVideoStream && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="text-white hover:bg-white/20"
+                  onClick={toggleMute}
+                  data-testid="button-toggle-mute"
+                >
+                  {isMuted ? (
+                    <VolumeX className="h-5 w-5" />
+                  ) : (
+                    <Volume2 className="h-5 w-5" />
+                  )}
+                </Button>
+              )}
             </div>
           </div>
         </>

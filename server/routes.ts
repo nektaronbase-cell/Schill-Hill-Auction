@@ -275,7 +275,7 @@ export async function registerRoutes(
   }
 
   function getViewerByIdFromSet(id: string): WebSocket | undefined {
-    for (const viewer of streamState.viewers) {
+    for (const viewer of Array.from(streamState.viewers)) {
       if (getViewerId(viewer) === id) {
         return viewer;
       }
